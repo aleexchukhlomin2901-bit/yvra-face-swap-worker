@@ -1,0 +1,3 @@
+# Зависимости для серверного обработчика FaceFusion (RunPod Serverless).
+# FaceFusion и его пакеты ставятся отдельно через install.py в Dockerfile.
+runpod>=1.6.0
