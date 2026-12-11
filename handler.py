@@ -97,7 +97,19 @@ def handler(job):
         except Exception:  # noqa: BLE001
             yavg = None
 
-        result = {"video_base64": base64.b64encode(video_bytes).decode("ascii"), "mime_type": "video/mp4"}
+        size_bytes = len(video_bytes)
+        verdict = "OK" if (yavg is not None and yavg >= 40) else "BLACK_OR_EMPTY"
+        if job_input.get("probe_only"):
+            out = {"mime_type": "video/mp4", "size_bytes": size_bytes, "verdict": verdict}
+            if yavg is not None:
+                out["yavg"] = yavg
+            return out
+
+        result = {
+            "video_base64": base64.b64encode(video_bytes).decode("ascii"),
+            "mime_type": "video/mp4",
+            "size_bytes": size_bytes,
+        }
         if yavg is not None:
             result["yavg"] = yavg
         return result
