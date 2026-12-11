@@ -14,6 +14,7 @@ import base64
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import urllib.request
 
@@ -56,7 +57,7 @@ def handler(job):
         output_path = os.path.join(workdir, "output.mp4")
 
         command = [
-            "python", "facefusion.py", "headless-run",
+            sys.executable, "facefusion.py", "headless-run",
             "--source-paths", source_path,
             "--target-path", target_path,
             "--output-path", output_path,
