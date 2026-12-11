@@ -12,6 +12,7 @@
 """
 import base64
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -80,7 +81,26 @@ def handler(job):
 
         with open(output_path, "rb") as handle:
             video_bytes = handle.read()
-        return {"video_base64": base64.b64encode(video_bytes).decode("ascii"), "mime_type": "video/mp4"}
+
+        # Само-проверка: средняя яркость результата (YAVG). ~16 = чёрное, 60+ = есть картинка.
+        yavg = None
+        try:
+            probe = subprocess.run(
+                ["ffmpeg", "-hide_banner", "-i", output_path,
+                 "-vf", "signalstats,metadata=print:key=lavfi.signalstats.YAVG",
+                 "-frames:v", "5", "-f", "null", "-"],
+                capture_output=True, text=True, timeout=60,
+            )
+            match = re.search(r"YAVG=([0-9.]+)", probe.stderr or "")
+            if match:
+                yavg = round(float(match.group(1)), 2)
+        except Exception:  # noqa: BLE001
+            yavg = None
+
+        result = {"video_base64": base64.b64encode(video_bytes).decode("ascii"), "mime_type": "video/mp4"}
+        if yavg is not None:
+            result["yavg"] = yavg
+        return result
     except subprocess.TimeoutExpired:
         return {"error": "timeout"}
     except Exception as exc:  # noqa: BLE001 - return a safe message to the caller
