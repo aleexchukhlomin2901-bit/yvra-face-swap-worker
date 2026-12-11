@@ -10,7 +10,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN wget -q https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_64.sh -O /tmp/mc.sh \
     && bash /tmp/mc.sh -b -p /opt/conda && rm /tmp/mc.sh
 
-RUN /opt/conda/bin/conda create -y -n facefusion python=3.12
+RUN /opt/conda/bin/conda create -y -n facefusion -c conda-forge python=3.12
 
 RUN git clone --depth 1 https://github.com/facefusion/facefusion /facefusion
 
