@@ -88,9 +88,13 @@ def _set(workflow, node, key, value):
 def _build_workflow(job_input, image_name, video_name):
     import json
     which = (job_input.get("workflow") or "replace").lower()
-    path = os.path.join("/", "newWanAnimate_noSAM_api.json" if which == "nosam" else "newWanAnimate_api.json")
+    path = "/rh_wf_nosam.json" if which == "nosam" else "/rh_wf_api.json"
     if not os.path.exists(path):
-        path = os.path.join("/", "newWanAnimate_api.json")
+        for candidate in ("/newWanAnimate_api.json", "/newWanAnimate_noSAM_api.json",
+                          "/ComfyUI/newWanAnimate_api.json", "/app/newWanAnimate_api.json"):
+            if os.path.exists(candidate):
+                path = candidate
+                break
     with open(path, "r") as fh:
         wf = json.load(fh)
     fps = int(job_input.get("fps") or 16)
