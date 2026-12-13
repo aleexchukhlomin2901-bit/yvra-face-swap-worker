@@ -59,19 +59,15 @@ def handler(job):
 
         command = [
             sys.executable, "facefusion.py", "headless-run",
-            "--source-paths", source_path,
-            "--target-path", target_path,
-            "--output-path", output_path,
+            "-s", source_path,
+            "-t", target_path,
+            "-o", output_path,
             "--processors", "face_swapper",
-            "--face-swapper-model", str(job_input.get("face_swapper_model") or DEFAULT_MODEL),
             "--execution-providers", "cuda",
             "--execution-thread-count", "1",
-            # Явный H.264 + yuv420p: защита от «чёрного видео» при сборке из кадров.
             "--temp-frame-format", "png",
             "--output-video-encoder", "libx264",
-            "--output-video-preset", "veryfast",
-            "--output-video-quality", "90",
-            "--log-level", "error",
+            "--log-level", "info",
         ]
         result = subprocess.run(
             command, cwd=FACEFUSION_DIR, capture_output=True, text=True, timeout=JOB_TIMEOUT_SECONDS
