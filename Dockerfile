@@ -12,11 +12,11 @@ RUN wget -q https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_64.s
 
 RUN /opt/conda/bin/conda tos accept --override-channels --channel https://repo.anaconda.com/pkgs/main \
     && /opt/conda/bin/conda tos accept --override-channels --channel https://repo.anaconda.com/pkgs/r \
-    && /opt/conda/bin/conda create -y -n facefusion -c conda-forge python=3.12
+    && /opt/conda/bin/conda create -y -n facefusion -c conda-forge python=3.11
 
-RUN git clone --depth 1 https://github.com/facefusion/facefusion /facefusion
+RUN git clone --depth 1 --branch 3.4.2 https://github.com/facefusion/facefusion /facefusion
 
-RUN bash -lc "source /opt/conda/etc/profile.d/conda.sh && conda activate facefusion && cd /facefusion && python -m pip install -U pip && python install.py cuda@12"
+RUN bash -lc "source /opt/conda/etc/profile.d/conda.sh && conda activate facefusion && cd /facefusion && python -m pip install -U pip && python install.py --onnxruntime cuda"
 
 RUN /opt/conda/envs/facefusion/bin/python -m pip install --no-cache-dir "runpod>=1.6.0"
 
