@@ -23,7 +23,7 @@ import runpod
 from insightface.app import FaceAnalysis
 
 MODEL_DIR = os.environ.get("MODEL_DIR", "/models")
-DET_SIZE = int(os.environ.get("DET_SIZE", "640"))
+DET_SIZE = int(os.environ.get("DET_SIZE", "1024"))
 MAX_INPUT_BYTES = int(os.environ.get("MAX_INPUT_BYTES", str(60 * 1024 * 1024)))
 JOB_TIMEOUT = int(os.environ.get("JOB_TIMEOUT_SECONDS", "900"))
 HANDLER_VERSION = "framebyframe-1"
