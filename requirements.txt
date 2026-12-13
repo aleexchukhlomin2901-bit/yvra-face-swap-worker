@@ -1,3 +1,6 @@
-# Зависимости для серверного обработчика FaceFusion (RunPod Serverless).
-# FaceFusion и его пакеты ставятся отдельно через install.py в Dockerfile.
+# Зависимости покадрового Face Swap worker (RunPod Serverless).
+# Порядок в Dockerfile важен: insightface -> убрать onnxruntime -> onnxruntime-gpu.
+insightface
+opencv-python-headless
+onnxruntime-gpu==1.19.2
 runpod>=1.6.0
