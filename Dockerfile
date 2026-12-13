@@ -1,29 +1,29 @@
+# Покадровый Face Swap worker (обход видео-писателя FaceFusion).
+# Меняем лицо моделью insightface inswapper_128 кадр за кадром,
+# видео собираем сами через ffmpeg (libx264, yuv420p).
 FROM nvidia/cuda:12.4.1-cudnn-runtime-ubuntu22.04
 
-ENV DEBIAN_FRONTEND=noninteractive PYTHONUNBUFFERED=1
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    MODEL_DIR=/models
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      wget curl git ffmpeg libgl1 libglib2.0-0 libgomp1 bzip2 ca-certificates \
+      python3 python3-pip python3-dev build-essential \
+      ffmpeg libgl1 libglib2.0-0 libgomp1 wget unzip ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-# Miniconda (FaceFusion install.py требует активированное conda-окружение).
-RUN wget -q https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_64.sh -O /tmp/mc.sh \
-    && bash /tmp/mc.sh -b -p /opt/conda && rm /tmp/mc.sh
+RUN python3 -m pip install -U pip wheel setuptools cython numpy
 
-RUN /opt/conda/bin/conda tos accept --override-channels --channel https://repo.anaconda.com/pkgs/main \
-    && /opt/conda/bin/conda tos accept --override-channels --channel https://repo.anaconda.com/pkgs/r \
-    && /opt/conda/bin/conda create -y -n facefusion -c conda-forge python=3.11
+# insightface подтягивает CPU-версию onnxruntime — убираем её и ставим GPU-версию.
+RUN python3 -m pip install --no-cache-dir opencv-python-headless insightface
+RUN python3 -m pip uninstall -y onnxruntime || true
+RUN python3 -m pip install --no-cache-dir "onnxruntime-gpu==1.19.2" "runpod>=1.6.0"
 
-RUN git clone --depth 1 --branch 3.4.2 https://github.com/facefusion/facefusion /facefusion
-
-RUN bash -lc "source /opt/conda/etc/profile.d/conda.sh && conda activate facefusion && cd /facefusion && python -m pip install -U pip && python install.py --onnxruntime cuda"
-
-RUN /opt/conda/envs/facefusion/bin/python -m pip install --no-cache-dir "runpod>=1.6.0"
-
-ENV PATH=/opt/conda/envs/facefusion/bin:/opt/conda/bin:$PATH
+# Модели скачиваем на этапе сборки (inswapper_128.onnx + buffalo_l).
+COPY download_models.py /download_models.py
+RUN python3 /download_models.py
 
 COPY handler.py /handler.py
 
-CMD ["/opt/conda/envs/facefusion/bin/python", "/handler.py"]
-
-
+CMD ["python3", "/handler.py"]
