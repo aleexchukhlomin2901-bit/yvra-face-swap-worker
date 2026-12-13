@@ -17,7 +17,7 @@ RunPod Serverless worker для замены лица в **видео**. Реа�
 | `source_image` | да | фото лица: base64 / `data:` / http(s) |
 | `target_video` | да | видео: base64 / `data:` / http(s) |
 | `device` | нет | `cuda` (по умолчанию) или `cpu` |
-| `target_mode` | нет | `largest` (по умолчанию), `all`, `smallest`, `center`, `index`/`left`/`right` |
+| `target_mode` | нет | `track` (по умолчанию — следит за одним лицом), `largest`, `all`, `smallest`, `center`, `index`/`left`/`right` |
 | `target_index` | нет | индекс лица слева-направо для режима `index` (по умолчанию 0) |
 | `probe_only` | нет | `true` — вернуть только метаданные (без base64) |
 
