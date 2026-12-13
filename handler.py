@@ -1,30 +1,54 @@
-"""RunPod Serverless handler: Face Swap в ВИДЕО через FaceFusion.
+"""RunPod Serverless: Face Swap в ВИДЕО, покадровый пайплайн (обход видео-писателя FaceFusion).
+
+ffmpeg режет видео на кадры -> insightface inswapper_128 меняет лицо на каждом кадре
+-> ffmpeg собирает видео (libx264, yuv420p). Так мы не зависим от глючной сборки видео в FaceFusion.
 
 Вход (job["input"]):
-  source_image  — строка base64 или http(s)-ссылка на фото лица
-  target_video  — строка base64 или http(s)-ссылка на видео
-  face_swapper_model (необязательно) — по умолчанию inswapper_128
-
-Выход:
-  {"video_base64": "...", "mime_type": "video/mp4"} либо {"error": "..."}
-
-Ограничение: экспериментальная реализация. Требует проверки при первой сборке образа.
+  source_image  base64 / data: / http(s) — фото лица
+  target_video  base64 / data: / http(s) — видео
+  device        "cuda" (по умолчанию) | "cpu"
+  probe_only    bool — вернуть только метаданные (без base64)
 """
 import base64
 import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import urllib.request
 
+import cv2
+import insightface
 import runpod
+from insightface.app import FaceAnalysis
 
-FACEFUSION_DIR = os.environ.get("FACEFUSION_DIR", "/facefusion")
-DEFAULT_MODEL = os.environ.get("FACE_SWAPPER_MODEL", "inswapper_128")
+MODEL_DIR = os.environ.get("MODEL_DIR", "/models")
+DET_SIZE = int(os.environ.get("DET_SIZE", "640"))
 MAX_INPUT_BYTES = int(os.environ.get("MAX_INPUT_BYTES", str(60 * 1024 * 1024)))
-JOB_TIMEOUT_SECONDS = int(os.environ.get("JOB_TIMEOUT_SECONDS", "900"))
+JOB_TIMEOUT = int(os.environ.get("JOB_TIMEOUT_SECONDS", "900"))
+HANDLER_VERSION = "framebyframe-1"
+
+_ANALYSER = None
+_SWAPPER = None
+_PROVIDERS = []
+
+
+def _init_models(prefer="cuda"):
+    global _ANALYSER, _SWAPPER, _PROVIDERS
+    if _ANALYSER is not None and _SWAPPER is not None:
+        return
+    import onnxruntime as ort
+    available = ort.get_available_providers()
+    providers = ["CPUExecutionProvider"]
+    if prefer == "cuda" and "CUDAExecutionProvider" in available:
+        providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+    _PROVIDERS = providers
+    analyser = FaceAnalysis(name="buffalo_l", root=MODEL_DIR, providers=providers)
+    analyser.prepare(ctx_id=0, det_size=(DET_SIZE, DET_SIZE))
+    swapper = insightface.model_zoo.get_model(
+        os.path.join(MODEL_DIR, "inswapper_128.onnx"), providers=providers
+    )
+    _ANALYSER, _SWAPPER = analyser, swapper
 
 
 def _download_or_decode(ref, suffix):
@@ -47,72 +71,116 @@ def _download_or_decode(ref, suffix):
     return path
 
 
+def _probe_fps(path):
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0",
+         "-show_entries", "stream=r_frame_rate", "-of", "default=nw=1:nk=1", path],
+        capture_output=True, text=True, timeout=60,
+    )
+    raw = (out.stdout or "").strip().splitlines()
+    try:
+        value = raw[0]
+        if "/" in value:
+            num, den = value.split("/")
+            fps = float(num) / float(den) if float(den) else 30.0
+        else:
+            fps = float(value)
+        return fps if fps > 0 else 30.0
+    except Exception:  # noqa: BLE001
+        return 30.0
+
+
+def _yavg(path):
+    try:
+        probe = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-i", path,
+             "-vf", "signalstats,metadata=print:key=lavfi.signalstats.YAVG",
+             "-frames:v", "5", "-f", "null", "-"],
+            capture_output=True, text=True, timeout=120,
+        )
+        match = re.search(r"YAVG=([0-9.]+)", probe.stderr or "")
+        return round(float(match.group(1)), 2) if match else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def handler(job):
     job_input = job.get("input") or {}
-    workdir = tempfile.mkdtemp(prefix="yvra_face_swap_")
-    source_path = None
-    target_path = None
+    workdir = tempfile.mkdtemp(prefix="yvra_ff_")
+    source_path = target_path = None
     try:
+        _init_models((job_input.get("device") or "cuda").lower())
         source_path = _download_or_decode(job_input.get("source_image"), ".jpg")
         target_path = _download_or_decode(job_input.get("target_video"), ".mp4")
-        output_path = os.path.join(workdir, "output.mp4")
 
-        command = [
-            sys.executable, "facefusion.py", "headless-run",
-            "-s", source_path,
-            "-t", target_path,
-            "-o", output_path,
-            "--processors", "face_swapper",
-            "--execution-providers", "cuda",
-            "--execution-thread-count", "1",
-            "--temp-frame-format", "png",
-            "--output-video-encoder", "libx264",
-            "--log-level", "info",
-        ]
-        result = subprocess.run(
-            command, cwd=FACEFUSION_DIR, capture_output=True, text=True, timeout=JOB_TIMEOUT_SECONDS
+        src = cv2.imread(source_path)
+        if src is None:
+            return {"error": "bad_source_image", "handler_version": HANDLER_VERSION}
+        src_faces = _ANALYSER.get(src)
+        if not src_faces:
+            return {"error": "no_face_in_source", "handler_version": HANDLER_VERSION}
+        source_face = max(src_faces, key=lambda f: (f.bbox[2] - f.bbox[0]) * (f.bbox[3] - f.bbox[1]))
+
+        fps = _probe_fps(target_path)
+        frames_dir = os.path.join(workdir, "frames")
+        os.makedirs(frames_dir, exist_ok=True)
+        extract = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", target_path,
+             "-fps_mode", "passthrough", os.path.join(frames_dir, "%06d.png")],
+            capture_output=True, text=True, timeout=JOB_TIMEOUT,
         )
-        if result.returncode != 0 or not os.path.exists(output_path):
-            return {"error": "face_swap_failed", "detail": (result.stderr or "")[-600:]}
+        if extract.returncode != 0:
+            return {"error": "extract_failed", "detail": (extract.stderr or "")[-400:]}
+        frames = sorted(f for f in os.listdir(frames_dir) if f.endswith(".png"))
+        if not frames:
+            return {"error": "no_frames", "handler_version": HANDLER_VERSION}
+
+        swapped = 0
+        for name in frames:
+            path = os.path.join(frames_dir, name)
+            img = cv2.imread(path)
+            if img is None:
+                continue
+            for face in _ANALYSER.get(img):
+                img = _SWAPPER.get(img, face, source_face, paste_back=True)
+                swapped += 1
+            cv2.imwrite(path, img)
+
+        pattern = os.path.join(frames_dir, "%06d.png")
+        output_path = os.path.join(workdir, "output.mp4")
+        base_cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                    "-framerate", str(fps), "-i", pattern, "-i", target_path,
+                    "-map", "0:v:0", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                    "-preset", "veryfast", "-crf", "20", "-shortest"]
+        assemble = subprocess.run(
+            base_cmd + ["-map", "1:a:0?", "-c:a", "aac", output_path],
+            capture_output=True, text=True, timeout=JOB_TIMEOUT,
+        )
+        if assemble.returncode != 0:
+            assemble = subprocess.run(base_cmd + ["-an", output_path],
+                                      capture_output=True, text=True, timeout=JOB_TIMEOUT)
+        if assemble.returncode != 0:
+            return {"error": "assemble_failed", "detail": (assemble.stderr or "")[-400:]}
 
         with open(output_path, "rb") as handle:
             video_bytes = handle.read()
-
-        # Само-проверка: средняя яркость результата (YAVG). ~16 = чёрное, 60+ = есть картинка.
-        yavg = None
-        try:
-            probe = subprocess.run(
-                ["ffmpeg", "-hide_banner", "-i", output_path,
-                 "-vf", "signalstats,metadata=print:key=lavfi.signalstats.YAVG",
-                 "-frames:v", "5", "-f", "null", "-"],
-                capture_output=True, text=True, timeout=60,
-            )
-            match = re.search(r"YAVG=([0-9.]+)", probe.stderr or "")
-            if match:
-                yavg = round(float(match.group(1)), 2)
-        except Exception:  # noqa: BLE001
-            yavg = None
-
-        size_bytes = len(video_bytes)
+        yavg = _yavg(output_path)
         verdict = "OK" if (yavg is not None and yavg >= 40) else "BLACK_OR_EMPTY"
-        if job_input.get("probe_only"):
-            out = {"mime_type": "video/mp4", "size_bytes": size_bytes, "verdict": verdict}
-            if yavg is not None:
-                out["yavg"] = yavg
-            return out
-
-        result = {
-            "video_base64": base64.b64encode(video_bytes).decode("ascii"),
-            "mime_type": "video/mp4",
-            "size_bytes": size_bytes,
-        }
+        meta = {"mime_type": "video/mp4", "size_bytes": len(video_bytes),
+                "verdict": verdict, "swapped_faces": swapped, "frames": len(frames),
+                "providers": _PROVIDERS, "handler_version": HANDLER_VERSION}
         if yavg is not None:
-            result["yavg"] = yavg
+            meta["yavg"] = yavg
+        if job_input.get("probe_only"):
+            return meta
+        result = dict(meta)
+        result["video_base64"] = base64.b64encode(video_bytes).decode("ascii")
         return result
     except subprocess.TimeoutExpired:
-        return {"error": "timeout"}
-    except Exception as exc:  # noqa: BLE001 - return a safe message to the caller
-        return {"error": "handler_error", "detail": str(exc)[:300]}
+        return {"error": "timeout", "handler_version": HANDLER_VERSION}
+    except Exception as exc:  # noqa: BLE001
+        return {"error": "handler_error", "detail": str(exc)[:300],
+                "handler_version": HANDLER_VERSION}
     finally:
         for path in (source_path, target_path):
             if path and os.path.exists(path):
@@ -124,3 +192,4 @@ def handler(job):
 
 
 runpod.serverless.start({"handler": handler})
+
