@@ -126,7 +126,7 @@ def handler(job):
         os.makedirs(frames_dir, exist_ok=True)
         extract = subprocess.run(
             ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", target_path,
-             "-fps_mode", "passthrough", os.path.join(frames_dir, "%06d.png")],
+             "-vsync", "0", os.path.join(frames_dir, "%06d.png")],
             capture_output=True, text=True, timeout=JOB_TIMEOUT,
         )
         if extract.returncode != 0:
