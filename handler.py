@@ -94,7 +94,7 @@ def _yavg(path):
     try:
         probe = subprocess.run(
             ["ffmpeg", "-hide_banner", "-i", path,
-             "-vf", "signalstats,metadata=print:key=lavfi.signalstats.YAVG",
+             "-vf", "crop=iw/2:ih:iw/4:0,signalstats,metadata=print:key=lavfi.signalstats.YAVG",
              "-frames:v", "5", "-f", "null", "-"],
             capture_output=True, text=True, timeout=120,
         )
@@ -135,13 +135,21 @@ def _select_faces(faces, shape, mode, index):
     return [max(faces, key=area)]
 
 
+def _face_center(face):
+    return ((face.bbox[0] + face.bbox[2]) / 2.0, (face.bbox[1] + face.bbox[3]) / 2.0)
+
+
+def _face_area(face):
+    return max(1.0, (face.bbox[2] - face.bbox[0]) * (face.bbox[3] - face.bbox[1]))
+
+
 def handler(job):
     job_input = job.get("input") or {}
     workdir = tempfile.mkdtemp(prefix="yvra_ff_")
     source_path = target_path = None
     try:
         _init_models((job_input.get("device") or "cuda").lower())
-        target_mode = (job_input.get("target_mode") or "largest").lower()
+        target_mode = (job_input.get("target_mode") or "track").lower()
         target_index = int(job_input.get("target_index") or 0)
         source_path = _download_or_decode(job_input.get("source_image"), ".jpg")
         target_path = _download_or_decode(job_input.get("target_video"), ".mp4")
@@ -169,13 +177,39 @@ def handler(job):
             return {"error": "no_frames", "handler_version": HANDLER_VERSION}
 
         swapped = 0
+        tracked = None
         for name in frames:
             path = os.path.join(frames_dir, name)
             img = cv2.imread(path)
             if img is None:
                 continue
-            for face in _select_faces(_ANALYSER.get(img), img.shape, target_mode, target_index):
-                img = _SWAPPER.get(img, face, source_face, paste_back=True)
+            faces = list(_ANALYSER.get(img))
+            chosen = None
+            if faces:
+                if target_mode == "track":
+                    height, width = img.shape[:2]
+                    diag = (width * width + height * height) ** 0.5
+                    if tracked is None:
+                        chosen = max(faces, key=_face_area)
+                    else:
+                        best, best_cost, best_dist = None, 1e9, 1e9
+                        for face in faces:
+                            cx, cy = _face_center(face)
+                            area = _face_area(face)
+                            dist = (((cx - tracked[0]) ** 2 + (cy - tracked[1]) ** 2) ** 0.5) / diag
+                            size_diff = abs(area ** 0.5 - tracked[2] ** 0.5) / max(area ** 0.5, tracked[2] ** 0.5)
+                            cost = dist + 0.5 * size_diff
+                            if cost < best_cost:
+                                best, best_cost, best_dist = face, cost, dist
+                        if best is not None and best_dist <= 0.35:
+                            chosen = best
+                    if chosen is not None:
+                        tracked = (*_face_center(chosen), _face_area(chosen))
+                else:
+                    selected = _select_faces(faces, img.shape, target_mode, target_index)
+                    chosen = selected[0] if selected else None
+            if chosen is not None:
+                img = _SWAPPER.get(img, chosen, source_face, paste_back=True)
                 swapped += 1
             cv2.imwrite(path, img)
 
