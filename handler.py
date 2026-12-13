@@ -104,12 +104,45 @@ def _yavg(path):
         return None
 
 
+def _select_faces(faces, shape, mode, index):
+    """Выбирает, какие лица менять. many/all — все; largest/smallest/center/index — одно."""
+    faces = list(faces)
+    if not faces:
+        return []
+    if mode in ("all", "many"):
+        return faces
+    area = lambda f: (f.bbox[2] - f.bbox[0]) * (f.bbox[3] - f.bbox[1])  # noqa: E731
+    if mode == "smallest":
+        return [min(faces, key=area)]
+    if mode == "center":
+        height, width = shape[:2]
+        cx, cy = width / 2.0, height / 2.0
+
+        def distance(f):
+            fx = (f.bbox[0] + f.bbox[2]) / 2.0
+            fy = (f.bbox[1] + f.bbox[3]) / 2.0
+            return (fx - cx) ** 2 + (fy - cy) ** 2
+
+        return [min(faces, key=distance)]
+    if mode in ("index", "left", "right"):
+        ordered = sorted(faces, key=lambda f: f.bbox[0])
+        if mode == "right":
+            ordered = ordered[::-1]
+        if 0 <= index < len(ordered):
+            return [ordered[index]]
+        return [ordered[0]]
+    # default: largest (самое близкое/крупное лицо)
+    return [max(faces, key=area)]
+
+
 def handler(job):
     job_input = job.get("input") or {}
     workdir = tempfile.mkdtemp(prefix="yvra_ff_")
     source_path = target_path = None
     try:
         _init_models((job_input.get("device") or "cuda").lower())
+        target_mode = (job_input.get("target_mode") or "largest").lower()
+        target_index = int(job_input.get("target_index") or 0)
         source_path = _download_or_decode(job_input.get("source_image"), ".jpg")
         target_path = _download_or_decode(job_input.get("target_video"), ".mp4")
 
@@ -141,7 +174,7 @@ def handler(job):
             img = cv2.imread(path)
             if img is None:
                 continue
-            for face in _ANALYSER.get(img):
+            for face in _select_faces(_ANALYSER.get(img), img.shape, target_mode, target_index):
                 img = _SWAPPER.get(img, face, source_face, paste_back=True)
                 swapped += 1
             cv2.imwrite(path, img)
@@ -168,7 +201,8 @@ def handler(job):
         verdict = "OK" if (yavg is not None and yavg >= 40) else "BLACK_OR_EMPTY"
         meta = {"mime_type": "video/mp4", "size_bytes": len(video_bytes),
                 "verdict": verdict, "swapped_faces": swapped, "frames": len(frames),
-                "providers": _PROVIDERS, "handler_version": HANDLER_VERSION}
+                "target_mode": target_mode, "providers": _PROVIDERS,
+                "handler_version": HANDLER_VERSION}
         if yavg is not None:
             meta["yavg"] = yavg
         if job_input.get("probe_only"):
