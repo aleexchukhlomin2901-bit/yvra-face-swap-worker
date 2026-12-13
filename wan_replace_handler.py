@@ -145,8 +145,43 @@ def _yavg(path):
         return None
 
 
+def _diag():
+    info = {}
+    try:
+        info["root"] = sorted(os.listdir("/"))[:150]
+    except Exception as exc:  # noqa: BLE001
+        info["root_err"] = str(exc)
+    try:
+        info["comfy_nodes"] = sorted(os.listdir(os.path.join(COMFY_DIR, "custom_nodes")))
+    except Exception as exc:  # noqa: BLE001
+        info["comfy_nodes_err"] = str(exc)
+    found = []
+    try:
+        for dirpath, dirnames, filenames in os.walk("/"):
+            if dirpath.count("/") > 3:
+                dirnames[:] = []
+                continue
+            for fn in filenames:
+                if fn.lower().endswith(".json") and "animate" in fn.lower():
+                    found.append(os.path.join(dirpath, fn))
+            if len(found) > 60:
+                break
+    except Exception as exc:  # noqa: BLE001
+        info["walk_err"] = str(exc)
+    info["workflows"] = found[:60]
+    for path in ("/handler.py", "/entrypoint.sh"):
+        try:
+            with open(path, "r", errors="replace") as fh:
+                info[path] = fh.read()[:1600]
+        except Exception:
+            pass
+    return info
+
+
 def handler(job):
     job_input = job.get("input") or {}
+    if job_input.get("diag"):
+        return {"diag": _diag()}
     try:
         _ensure_comfy()
         image_name = _download_or_decode(job_input.get("source_image"), ".png")
