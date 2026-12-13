@@ -1,35 +1,41 @@
-# YVRA — серверный обработчик Face Swap (RunPod Serverless)
+# YVRA Face Swap Worker (покадровый)
 
-Этот образ обрабатывает **видео**: принимает фото лица и видео, возвращает видео с заменой лица.
+RunPod Serverless worker для замены лица в **видео**. Реализован **покадрово**, чтобы обойти глючный видео-писатель FaceFusion (он отдавал чёрное видео).
 
-## Состав
-- `handler.py` — обработчик (формат входа/выхода описан в шапке файла).
-- `Dockerfile` — база CUDA 12.4 + FaceFusion + CUDA-ускорение + клиент RunPod.
-- `requirements.txt` — Python-зависимости обработчика.
+## Как работает
 
-## Формат входа (job["input"])
-```json
-{
-  "source_image": "<base64 или https-ссылка на фото>",
-  "target_video": "<base64 или https-ссылка на видео>",
-  "face_swapper_model": "inswapper_128"
-}
-```
+1. `ffmpeg` извлекает кадры из целевого видео (`-fps_mode passthrough`).
+2. Детекция лица — `insightface` `buffalo_l`.
+3. Замена лица на каждом кадре — `inswapper_128.onnx` (`paste_back=True`).
+4. `ffmpeg` собирает видео обратно: `-c:v libx264 -pix_fmt yuv420p` (+ аудио из оригинала).
+5. Само-проверка: `yavg` (средняя яркость). `< 40` = `BLACK_OR_EMPTY`, иначе `OK`.
 
-## Формат выхода
-```json
-{ "video_base64": "...", "mime_type": "video/mp4" }
-```
+## Вход (job["input"])
 
-## Сборка (через GitHub Actions)
-1. Загрузите проект в свой GitHub-репозиторий.
-2. В репозитории: Settings → Secrets and variables → Actions → добавьте:
-   - `DOCKERHUB_USERNAME` — ваш логин Docker Hub;
-   - `DOCKERHUB_TOKEN` — токен доступа Docker Hub (не пароль).
-3. Вкладка Actions → «Build Face Swap worker image» → Run workflow.
-4. Через ~15–25 минут образ появится в Docker Hub: `<login>/yvra-face-swap:latest`.
+| Поле | Обязательно | Описание |
+|---|---|---|
+| `source_image` | да | фото лица: base64 / `data:` / http(s) |
+| `target_video` | да | видео: base64 / `data:` / http(s) |
+| `device` | нет | `cuda` (по умолчанию) или `cpu` |
+| `probe_only` | нет | `true` — вернуть только метаданные (без base64) |
 
-## Важно
-- Это экспериментальная реализация. При первой сборке нужно проверить, что образ собирается и обрабатывает короткое видео.
-- Модель `inswapper_128` имеет Non-Commercial лицензию — только для личного теста, не для продажи.
-- Модели FaceFusion скачиваются при первом запуске контейнера (это добавляет время холодного старта).
+## Выход
+
+- `probe_only=true`: `{verdict, yavg, size_bytes, swapped_faces, frames, providers, handler_version}`
+- иначе: те же поля + `video_base64` (MP4).
+
+## Сборка
+
+Собирается в GitHub Actions (`github-build/build.yml`) в GHCR:
+- `ghcr.io/<owner>/yvra-face-swap:latest`
+- `ghcr.io/<owner>/yvra-face-swap:v2`
+
+## Модели
+
+Скачиваются на этапе сборки (`download_models.py`): `inswapper_128.onnx` + `buffalo_l`.
+Лицензия `inswapper_128` — Non-Commercial (см. `FACE_SWAP_IMPLEMENTATION.md`).
+
+## Заметки
+
+- GPU-провайдер берётся автоматически, при отсутствии CUDA — CPU.
+- Если `no_face_in_source` — фото без лица; `extract_failed`/`assemble_failed` — проблема с ffmpeg/входным файлом.
