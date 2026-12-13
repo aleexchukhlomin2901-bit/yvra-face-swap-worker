@@ -50,12 +50,17 @@ def _download_or_decode(ref, suffix):
 
 def _http(method, url, data=None, timeout=30):
     import json
+    import urllib.error
     body = json.dumps(data).encode() if data is not None else None
     req = urllib.request.Request(url, data=body, method=method)
     if body:
         req.add_header("Content-Type", "application/json")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode() or "{}")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode() or "{}")
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode(errors="replace")
+        raise RuntimeError(f"http_{exc.code}: {detail[:900]}")
 
 
 def _ensure_comfy():
